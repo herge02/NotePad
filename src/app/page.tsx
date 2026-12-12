@@ -12,10 +12,10 @@ import ReleveList from "@/components/ReleveList";
 import { btnGhost } from "@/components/ui";
 import { MODULES, PHASES, getModule } from "@/lib/formSchema";
 import {
-  moduleStatus,
   navigableModules,
   phaseStatus,
 } from "@/lib/fieldLogic";
+import { exportJSON } from "@/lib/export";
 import { getLast } from "@/lib/lastUsed";
 import {
   deleteReleve,
@@ -23,14 +23,20 @@ import {
   listRelevesFull,
   loadReleve,
   saveReleve,
+  saveBeforeSuspend,
   setActiveId,
 } from "@/lib/storage";
 import { uid } from "@/lib/uid";
 import type { FieldValue, ModuleDef, Phase, ReleveData } from "@/lib/types";
 
+function localDate() {
+  const date = new Date();
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
 function newReleve(): ReleveData {
   const now = new Date().toISOString();
-  const values: Record<string, FieldValue> = { date_releve: now.slice(0, 10) };
+  const values: Record<string, FieldValue> = { date_releve: localDate() };
   // préremplissage « dernier choix utilisé »
   for (const m of MODULES) {
     for (const f of m.fields ?? []) {
@@ -68,8 +74,10 @@ export default function Home() {
   const [activePhase, setActivePhase] = useState<Phase>(1);
   const [allReleves, setAllReleves] = useState<ReleveData[]>([]);
   const [dark, setDark] = useState(false);
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "idle">("idle");
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "idle" | "error">("idle");
   const [loaded, setLoaded] = useState(false);
+  const current = useRef<ReleveData | null>(null);
+  const pending = useRef<ReleveData | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // chargement initial : reprendre le relevé actif, sinon la liste
@@ -78,13 +86,15 @@ export default function Home() {
       const activeId = getActiveId();
       const existing = activeId ? await loadReleve(activeId) : undefined;
       if (existing) {
+        current.current = existing;
         setReleve(existing);
         setView({ kind: "hub" });
       }
       setAllReleves(await listRelevesFull());
       setLoaded(true);
     })();
-    const storedDark = localStorage.getItem("releve-dark");
+    let storedDark = null;
+    try { storedDark = localStorage.getItem("releve-dark"); } catch { /* facultatif */ }
     setDark(
       storedDark !== null ? storedDark === "1" : window.matchMedia("(prefers-color-scheme: dark)").matches
     );
@@ -92,27 +102,57 @@ export default function Home() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("releve-dark", dark ? "1" : "0");
+    try { localStorage.setItem("releve-dark", dark ? "1" : "0"); } catch { /* facultatif */ }
   }, [dark]);
 
-  // autosave en continu (debounce court)
+  // Un seul instantané en attente. Une écriture terminée tardivement ne
+  // peut pas annoncer la sauvegarde d'une modification plus récente.
   const persist = useCallback(async (r: ReleveData) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    pending.current = r;
     setSaveState("saving");
-    await saveReleve(r);
-    setSaveState("saved");
+    try {
+      await saveReleve(r);
+      if (pending.current === r) {
+        pending.current = null;
+        setSaveState("saved");
+      }
+      return current.current === r;
+    } catch {
+      if (pending.current === r) setSaveState("error");
+      return false;
+    }
   }, []);
+
+  useEffect(() => {
+    const flush = () => {
+      const r = pending.current;
+      if (r) {
+        saveBeforeSuspend(r);
+        void persist(r);
+      }
+    };
+    const visibility = () => { if (document.hidden) flush(); };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", visibility);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+    };
+  }, [persist]);
 
   const applyChange = useCallback(
     (mutate: (prev: ReleveData) => ReleveData) => {
-      setReleve((prev) => {
-        if (!prev) return prev;
-        const next = mutate(prev);
-        next.updatedAt = new Date().toISOString();
-        next.reference = computeReference(next);
-        if (saveTimer.current) clearTimeout(saveTimer.current);
-        saveTimer.current = setTimeout(() => persist(next), 500);
-        return next;
-      });
+      if (!current.current) return;
+      const next = mutate(current.current);
+      next.updatedAt = new Date().toISOString();
+      next.reference = computeReference(next);
+      current.current = pending.current = next;
+      setReleve(next);
+      setSaveState("saving");
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => persist(next), 500);
     },
     [persist]
   );
@@ -169,26 +209,32 @@ export default function Home() {
   // --- gestion des relevés --------------------------------------------------
   const refreshList = useCallback(async () => setAllReleves(await listRelevesFull()), []);
 
-  const openReleve = async (id: string) => {
+  const activate = (r: ReleveData, next: View) => {
+    current.current = r;
+    setReleve(r);
+    setActiveId(r.id);
+    setSaveState("saved");
+    setActivePhase(next.kind === "module" && next.id === "verification" ? 5 : 1);
+    setView(next);
+    window.scrollTo({ top: 0 });
+  };
+
+  const openReleve = async (id: string, review = false) => {
     const r = await loadReleve(id);
-    if (r) {
-      setReleve(r);
-      setActiveId(r.id);
-      setActivePhase(1);
-      setView({ kind: "hub" });
-    }
+    if (r) activate(r, review ? { kind: "module", id: "verification" } : { kind: "hub" });
+  };
+
+  const importReleve = async (source: ReleveData) => {
+    const now = new Date().toISOString();
+    const copy = { ...source, id: uid(), importedAt: now, updatedAt: now };
+    await saveReleve(copy);
+    activate(copy, { kind: "hub" });
   };
 
   const startNew = async () => {
-    if (releve) await persist(releve);
     const r = newReleve();
-    setReleve(r);
-    setActiveId(r.id);
-    setActivePhase(1);
-    // droit à la première tâche : identifier le dossier
-    setView({ kind: "module", id: "identification" });
+    activate(r, { kind: "module", id: "identification" });
     await persist(r);
-    await refreshList();
   };
 
   const duplicateReleve = async (id: string) => {
@@ -201,8 +247,9 @@ export default function Home() {
       createdAt: now,
       updatedAt: now,
     };
+    delete copy.importedAt;
     delete copy.values["no_dossier"];
-    copy.values["date_releve"] = now.slice(0, 10);
+    copy.values["date_releve"] = localDate();
     copy.reference = computeReference(copy);
     await saveReleve(copy);
     await refreshList();
@@ -219,8 +266,13 @@ export default function Home() {
   };
 
   const backToList = async () => {
-    if (releve) await persist(releve);
+    const r = current.current;
+    if (r && pending.current && !(await persist(r))) return;
     await refreshList();
+    if (current.current !== r) return;
+    current.current = null;
+    setActiveId("");
+    setReleve(null);
     setView({ kind: "list" });
   };
 
@@ -294,6 +346,7 @@ export default function Home() {
         <ReleveList
           releves={allReleves}
           onOpen={openReleve}
+          onImport={importReleve}
           onNew={startNew}
           onDuplicate={duplicateReleve}
           onDelete={removeReleve}
@@ -326,6 +379,9 @@ export default function Home() {
               <span className="ml-2 font-normal text-slate-400">· {currentModule.short}</span>
             )}
           </button>
+          {currentModule?.id !== "verification" && (
+            <button type="button" className={btnGhost} onClick={() => goto("verification")}>Exporter</button>
+          )}
           <span className={`text-xs ${saveState === "saved" ? "text-green-600" : "text-slate-400"}`}>
             {saveState === "saving" ? "…" : saveState === "saved" ? "✓" : ""}
           </span>
@@ -333,6 +389,13 @@ export default function Home() {
             {dark ? "☀︎" : "☾"}
           </button>
         </div>
+        {saveState === "error" && (
+          <div role="alert" className="flex flex-wrap items-center justify-center gap-2 bg-red-50 p-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-100">
+            Échec de la sauvegarde sur cet appareil.
+            <button type="button" className="underline" onClick={() => persist(releve)}>Réessayer</button>
+            <button type="button" className="underline" onClick={() => exportJSON(releve)}>Télécharger le JSON</button>
+          </div>
+        )}
         <PhaseStepper
           activePhase={activePhase}
           statuses={phaseStatuses}
@@ -369,13 +432,7 @@ export default function Home() {
             setMatrixFloor={setMatrixFloor}
             saveState={saveState}
             prevLabel={prevModule ? prevModule.short : "Accueil"}
-            nextLabel={
-              nextModule
-                ? moduleStatus(nextModule, releve) === "todo"
-                  ? nextModule.short
-                  : nextModule.short
-                : "Accueil"
-            }
+            nextLabel={nextModule?.short ?? "Accueil"}
             onPrev={() => (prevModule ? goto(prevModule.id) : goto(`hub:${currentModule.phase}`))}
             onNext={() => (nextModule ? goto(nextModule.id) : goto(`hub:${currentModule.phase}`))}
             review={{

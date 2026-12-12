@@ -212,6 +212,7 @@ export interface ReleveData {
   /** référence lisible : numéro de dossier + date */
   reference: string;
   createdAt: string;
+  importedAt?: string;
   updatedAt: string;
   values: Record<string, FieldValue>;
   floors: FloorData[];

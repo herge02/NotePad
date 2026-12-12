@@ -49,18 +49,36 @@ Refonte complète documentée dans `docs/REFONTE-UX.md` (diagnostic, wireframes,
   réponse et modules jamais ouverts (acquittables « Sans objet »), totaux,
   exports (avertis, jamais interdits).
 
-## Export Excel : le formulaire original rempli
+## Remettre un dossier au bureau
 
-« Exporter Excel (.xlsm) » remplit **le fichier Excel d'origine**
-(`public/modele_releve.xlsm`, copie de « Feuille relevé B.xlsm ») cellule par
-cellule : « X » dans les colonnes à cocher (A/C/E/G/I/K/M/O), quantités dans
-les parenthèses, pourcentages dans les matrices par étage, aires du tableau
-Superficie, rénovations, piscine/SPA/clôture… La modification se fait au
-niveau XML (JSZip) : styles, cellules fusionnées, formules **et macro VBA**
-sont intégralement préservés — le téléchargement reste un `.xlsm` fonctionnel.
-Cartographie des cellules : `src/lib/excelMap.ts` ; moteur : `src/lib/exportExcel.ts`.
-Ce qui n'a pas de place dans le formulaire papier (relevé par pièce, notes
-détaillées) va dans la zone Notes de la feuille et reste complet dans le JSON/CSV.
+1. Ouvrir l’application de production une première fois avec une connexion, en HTTPS ou sur localhost. Avant une visite, essayer de recharger la page sans réseau. Le navigateur conserve les dossiers sur cet appareil.
+2. Saisir le numéro de dossier, l’adresse et les observations. Toucher **Exporter** en haut de l’écran ou dans **Mes relevés**. Les points à vérifier sont indiqués même si le dossier est incomplet.
+3. Sélectionner **Télécharger le dossier (.zip)**. Le ZIP regroupe trois fichiers portant la même référence. Excel, PDF, JSON et CSV sont aussi disponibles séparément.
+4. Sur l’autre appareil, ouvrir **Mes relevés**, puis **Importer un relevé (.zip ou .json)**. Vérifier l’adresse et les quantités dans l’aperçu. **Importer une copie** ouvre un nouveau dossier avec un identifiant distinct. Le dossier existant reste intact.
+
+| Fichier | Usage |
+| --- | --- |
+| Excel (.xlsm) | Le modèle d’origine conserve son projet VBA et ses deux feuilles. La formule de C94 additionne les étages inclus. L’onglet filtrable **Détail du relevé** reprend les pièces, les notes et les données qui dépassent les limites du formulaire imprimé. |
+| PDF | Rapport de lecture au format lettre avec référence, adresse, superficies, points à vérifier, pièces, systèmes et rénovations. Les caractères hors du jeu de la police Helvetica standard sont remplacés par « ? ». |
+| JSON | Copie complète des données de saisie, y compris les valeurs masquées par un changement de réponse. Les exports JSON antérieurs de NotePad sont acceptés. |
+| CSV | Tableau des réponses applicables pour le traitement des données. |
+
+L’import lit le JSON du ZIP ou le fichier JSON seul. Il ne reprend pas les modifications faites plus tard dans Excel. La taille maximale du fichier importé et du JSON décompressé est de 10 Mo. Le ZIP doit contenir une seule sauvegarde JSON.
+
+Les fichiers sont produits dans le navigateur et ne sont pas chiffrés. Conserver une sauvegarde en dehors du navigateur et utiliser un canal adapté à la confidentialité des dossiers. En cas d’échec de l’enregistrement local, télécharger le JSON avant de fermer la page.
+
+## Tests de remise
+
+Avec Node.js 20 ou plus récent, lancer les commandes suivantes dans le dépôt.
+
+```bash
+npm ci
+npx playwright install chromium webkit
+npm run build
+npm test
+```
+
+Pour tester WebKit, définir `PW_BROWSER=webkit` avant `npm test`. Pour utiliser Chrome installé sur la machine, définir uniquement `PW_CHANNEL=chrome`. Les tests démarrent la version de production sur le port 3186 et utilisent des dossiers fictifs.
 
 ## Architecture
 
@@ -70,7 +88,11 @@ src/lib/types.ts             ModuleDef, FormField (tier, frequent, rememberLast)
 src/lib/fieldLogic.ts        visibilité, statuts de modules, anomalies, prochaine tâche
 src/lib/lastUsed.ts          dernier choix utilisé + fréquence locale des options
 src/lib/storage.ts           IndexedDB + repli localStorage
-src/lib/export.ts            export JSON / CSV
+src/lib/export.ts            données communes des rapports et exports JSON / CSV
+src/lib/exportExcel.ts       classeur original et annexe (cellules dans excelMap.ts)
+src/lib/exportPDF.ts         mise en page et pagination du rapport
+src/lib/handoff.ts           téléchargement individuel ou ZIP
+src/lib/restore.ts           lecture et validation du fichier de reprise
 src/components/FormRenderer.tsx   rendu générique des champs (schema-driven)
 src/components/QuickSelect.tsx    listes « sélections d'abord » + chips + panneau
 src/components/MatrixBlock.tsx    matrices par étage (copie, 100 %, jauges)

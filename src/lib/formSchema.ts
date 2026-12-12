@@ -120,6 +120,7 @@ export const MODULES: ModuleDef[] = [
     short: "Identification",
     fields: [
       { id: "no_dossier", label: "Numéro de dossier", type: "text", required: true },
+      { id: "adresse", label: "Adresse du bâtiment", type: "text", placeholder: "Numéro, rue, ville" },
       { id: "date_releve", label: "Date", type: "date", required: true },
       { id: "inspecte_par", label: "Inspecté par", type: "text", required: true, rememberLast: true },
       {

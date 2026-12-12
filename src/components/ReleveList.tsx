@@ -3,26 +3,38 @@
 // Écran « Mes relevés » : reprendre ou créer un dossier. Une décision par
 // écran — la liste montre référence, date, jauge de complétude et anomalies.
 
+import { useState } from "react";
 import { allAnomalies, completeness } from "@/lib/fieldLogic";
-import { exportJSON } from "@/lib/export";
+import RestoreBackup from "./RestoreBackup";
 import { btnDanger, btnGhost } from "./ui";
 import type { ReleveData } from "@/lib/types";
 
 export default function ReleveList({
   releves,
   onOpen,
+  onImport,
   onNew,
   onDuplicate,
   onDelete,
 }: {
   releves: ReleveData[];
-  onOpen: (id: string) => void;
+  onOpen: (id: string, review?: boolean) => void;
+  onImport: (releve: ReleveData) => Promise<void>;
   onNew: () => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
+  const [importing, setImporting] = useState(false);
+  async function importCopy(releve: ReleveData) {
+    setImporting(true);
+    try {
+      await onImport(releve);
+    } finally {
+      setImporting(false);
+    }
+  }
   return (
-    <div className="mx-auto max-w-2xl space-y-3 p-4">
+    <fieldset disabled={importing} className="mx-auto min-w-0 max-w-2xl space-y-3 p-4">
       <button
         type="button"
         onClick={onNew}
@@ -30,6 +42,7 @@ export default function ReleveList({
       >
         + Nouveau relevé
       </button>
+      <RestoreBackup onImport={importCopy} />
 
       {releves.length === 0 ? (
         <p className="rounded-md border border-dashed border-slate-300 p-4 text-center text-sm text-slate-500 dark:border-slate-600">
@@ -56,6 +69,10 @@ export default function ReleveList({
                     <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {r.reference || "sans référence"}
                     </span>
+                    {r.values.adresse && <span className="block truncate text-sm text-slate-600 dark:text-slate-300">{String(r.values.adresse)}</span>}
+                    {r.importedAt && <span className="text-xs text-blue-600 dark:text-blue-300">
+                      Copie importée le {new Date(r.importedAt).toLocaleString("fr-CA")}
+                    </span>}
                     <span className="block text-xs text-slate-400">
                       Modifié {new Date(r.updatedAt).toLocaleString("fr-CA")}
                     </span>
@@ -80,7 +97,7 @@ export default function ReleveList({
                   <button type="button" className={btnGhost} onClick={() => onDuplicate(r.id)}>
                     ⧉ Dupliquer
                   </button>
-                  <button type="button" className={btnGhost} onClick={() => exportJSON(r)}>
+                  <button type="button" className={btnGhost} onClick={() => onOpen(r.id, true)}>
                     Exporter
                   </button>
                   <button type="button" className={btnDanger} onClick={() => onDelete(r.id)}>
@@ -92,6 +109,6 @@ export default function ReleveList({
           })}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 }

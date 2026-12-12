@@ -9,14 +9,13 @@ import {
   allAnomalies,
   completeness,
   isUnansweredOptIn,
-  isVisible,
   mezzanineArea,
   missingRequired,
   moduleStatus,
   totalIncludedArea,
 } from "@/lib/fieldLogic";
 import { exportCSV, exportJSON } from "@/lib/export";
-import { exportExcelTemplate } from "@/lib/exportExcel";
+import { exportHandoff, type Format } from "@/lib/handoff";
 import { btnPrimary, btnSubtle } from "./ui";
 import { useState } from "react";
 import type { ReleveData } from "@/lib/types";
@@ -28,11 +27,11 @@ export interface ReviewScreenProps {
 }
 
 export default function ReviewScreen({ releve, onGoto, onMarkNa }: ReviewScreenProps) {
-  const [excelState, setExcelState] = useState<"idle" | "busy" | "error">("idle");
+  const [busy, setBusy] = useState<Format | null>(null);
+  const [error, setError] = useState("");
   const anomalies = allAnomalies(releve);
-  const missing = MODULES.flatMap((m) =>
+  const missing = MODULES.filter(m => moduleStatus(m, releve) !== "na").flatMap((m) =>
     missingRequired(m, releve)
-      .filter((f) => isVisible(f, releve.values))
       .map((f) => ({ module: m, field: f }))
   );
   const todos = MODULES.filter(
@@ -45,11 +44,19 @@ export default function ReviewScreen({ releve, onGoto, onMarkNa }: ReviewScreenP
   const { done, total } = completeness(releve);
   const issues = anomalies.length + missing.length;
 
-  const confirmExport = (fn: () => void) => {
-    if (issues > 0 && !confirm(`Exporter malgré ${issues} point${issues > 1 ? "s" : ""} à corriger ?`)) {
-      return;
+  const send = async (format: Format) => {
+    if (issues > 0 && !confirm(`Exporter malgré ${issues} point${issues > 1 ? "s" : ""} à corriger ?`)) return;
+    setBusy(format);
+    setError("");
+    try {
+      await exportHandoff(releve, format);
+    } catch {
+      setError(format === "pdf"
+        ? "Création du PDF impossible. Sauvegardez le JSON pour conserver vos données."
+        : "Création du fichier impossible. Vérifiez la disponibilité du modèle Excel en ligne ou téléchargez le PDF et le JSON séparément.");
+    } finally {
+      setBusy(null);
     }
-    fn();
   };
 
   const totalArea = totalIncludedArea(releve.floors);
@@ -60,8 +67,34 @@ export default function ReviewScreen({ releve, onGoto, onMarkNa }: ReviewScreenP
 
   return (
     <div className="space-y-4">
+      <section className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-900 dark:bg-blue-950/30">
+        <h3 className="font-semibold text-slate-900 dark:text-slate-100">Remise au bureau</h3>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+          Le ZIP contient le formulaire Excel avec macros, le rapport PDF et la sauvegarde JSON.
+          Pour continuer la saisie, importez le ZIP ou le JSON dans « Mes relevés ».
+        </p>
+        <button type="button" className={btnPrimary + " my-3 min-h-12 w-full disabled:opacity-60"}
+          onClick={() => send("zip")} disabled={!!busy}>
+          {busy === "zip" ? "Préparation du dossier…" : "Télécharger le dossier (.zip)"}
+        </button>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <button type="button" className={btnSubtle + " min-h-11"} disabled={!!busy} onClick={() => send("xlsm")}>
+            {busy === "xlsm" ? "Création…" : "Excel (.xlsm)"}
+          </button>
+          <button type="button" className={btnSubtle + " min-h-11"} disabled={!!busy} onClick={() => send("pdf")}>
+            {busy === "pdf" ? "Création…" : "Rapport PDF"}
+          </button>
+          <button type="button" className={btnSubtle + " min-h-11"} onClick={() => exportJSON(releve)}>Sauvegarde JSON</button>
+          <button type="button" className={btnSubtle + " min-h-11"} onClick={() => exportCSV(releve)}>Tableau CSV</button>
+        </div>
+        <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">
+          L’import reprend les données au moment de l’export. Les modifications ultérieures dans Excel restent dans le classeur.
+        </p>
+        {error && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{error}</p>}
+      </section>
+
       {/* Rien à signaler */}
-      {issues === 0 && todos.length === 0 && questions.length === 0 && (
+      {issues === 0 && done === total && questions.length === 0 && (
         <div className={`${listCls} border-green-300 bg-green-50 text-green-800 dark:border-green-800 dark:bg-green-950 dark:text-green-200`}>
           ✓ Aucune anomalie, aucun requis manquant — le relevé est prêt à exporter.
         </div>
@@ -187,38 +220,6 @@ export default function ReviewScreen({ releve, onGoto, onMarkNa }: ReviewScreenP
         ))}
       </div>
 
-      {/* Export */}
-      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-        <button
-          type="button"
-          disabled={excelState === "busy"}
-          onClick={() =>
-            confirmExport(async () => {
-              setExcelState("busy");
-              try {
-                await exportExcelTemplate(releve);
-                setExcelState("idle");
-              } catch {
-                setExcelState("error");
-              }
-            })
-          }
-          className={btnPrimary}
-        >
-          {excelState === "busy" ? "Génération…" : "Exporter Excel (.xlsm)"}
-        </button>
-        <button type="button" onClick={() => confirmExport(() => exportJSON(releve))} className={btnSubtle}>
-          JSON
-        </button>
-        <button type="button" onClick={() => confirmExport(() => exportCSV(releve))} className={btnSubtle}>
-          CSV
-        </button>
-        <span className="text-xs text-slate-400">
-          {excelState === "error"
-            ? "Erreur lors de la génération Excel."
-            : `Réf. : ${releve.reference || "—"} · l'Excel est le formulaire original rempli (macro conservée).`}
-        </span>
-      </div>
     </div>
   );
 }
