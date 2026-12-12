@@ -22,7 +22,7 @@ export interface ModuleScreenProps {
   updateReleve: (patch: Partial<ReleveData>) => void;
   setMatrixValue: (matrixId: string, floorId: string, option: string, pct: number | undefined) => void;
   setMatrixFloor: (matrixId: string, floorId: string, values: Record<string, number>) => void;
-  saveState: "saved" | "saving" | "idle";
+  saveState: "saved" | "saving" | "idle" | "error";
   prevLabel?: string;
   nextLabel?: string;
   onPrev: () => void;

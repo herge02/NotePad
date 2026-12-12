@@ -1,41 +1,45 @@
-// Export JSON / CSV d'un relevé. L'export PDF imprimable pourra s'appuyer sur
-// la même structure aplatie plus tard.
-
+// Les formats de lecture partagent les mêmes lignes. La sauvegarde conserve
+// aussi les réponses masquées, pour une reprise sans perte.
+import { isVisible, moduleStatus, totalIncludedArea } from "./fieldLogic";
 import { MODULES, getRoomSchema } from "./formSchema";
 import type {
   DimsItem,
+  FieldValue,
   FormField,
   MeasureValue,
   QuantityItem,
   ReleveData,
 } from "./types";
 
-function download(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
+export function download(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  // Safari peut démarrer la lecture après le retour du gestionnaire de clic.
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-function safeName(releve: ReleveData): string {
-  return (releve.reference || releve.id).replace(/[^\w.-]+/g, "_");
+export function safeName(releve: ReleveData): string {
+  return (releve.reference || releve.id).replace(/[^\w.-]+/g, "_").slice(0, 100);
 }
 
 export function exportJSON(releve: ReleveData) {
-  download(`releve_${safeName(releve)}.json`, JSON.stringify(releve, null, 2), "application/json");
+  download(`releve_${safeName(releve)}.json`, new Blob([JSON.stringify(releve, null, 2)], { type: "application/json" }));
 }
 
 // --- CSV -------------------------------------------------------------------
 
 function csvEscape(v: unknown): string {
-  const s = v === undefined || v === null ? "" : String(v);
-  return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const raw = v === undefined || v === null ? "" : String(v);
+  const s = /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+  return /[",\r\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-type Row = [string, string, string, string]; // section, champ, sous-élément, valeur
+export type Row = [string, string, string, string]; // section, champ, sous-élément, valeur
 
 function flattenFieldValue(field: FormField, value: unknown, rows: Row[], sectionTitle: string) {
   if (value === undefined || value === null || value === "" || value === false) return;
@@ -95,19 +99,55 @@ function flattenFieldValue(field: FormField, value: unknown, rows: Row[], sectio
       rows.push([sectionTitle, field.label, "", "oui"]);
       break;
     default:
-      rows.push([sectionTitle, field.label, "", String(value)]);
+      rows.push([sectionTitle, field.label, "", [String(value), field.unit].filter(Boolean).join(" ")]);
   }
 }
 
-export function toCSV(releve: ReleveData): string {
+function visibleValues(fields: FormField[], source: Record<string, FieldValue>) {
+  const values = { ...source };
+  for (const f of fields) {
+    if (!isVisible(f, source)) delete values[f.id];
+    const choice = values[f.id];
+    if (choice !== "Autre" && !(Array.isArray(choice) && choice.includes("Autre"))) {
+      delete values[f.id + "__autre"];
+    }
+  }
+  return values;
+}
+
+/** Un « non » ne doit pas réintroduire des données d'une ancienne réponse. */
+export function reportData(source: ReleveData): ReleveData {
+  const values = visibleValues(MODULES.flatMap(m => m.fields ?? []), source.values);
+  for (const m of MODULES) {
+    if (moduleStatus(m, source) !== "na") continue;
+    for (const f of m.fields ?? []) {
+      delete values[f.id];
+      delete values[f.id + "__autre"];
+    }
+    if (m.optIn && values[m.optIn.fieldId] !== "non") delete values[m.optIn.fieldId];
+  }
+  const activeFloors = new Set(source.floors.map(f => f.id));
+  const matrices = Object.fromEntries(Object.entries(source.matrices).map(([id, floors]) => [
+    id, Object.fromEntries(Object.entries(floors).filter(([floorId]) => activeFloors.has(floorId))),
+  ]));
+  return { ...source, values, matrices };
+}
+
+export function reportRows(releve: ReleveData): Row[] {
   const rows: Row[] = [];
   rows.push(["Relevé", "Référence", "", releve.reference || releve.id]);
   rows.push(["Relevé", "Dernière modification", "", releve.updatedAt]);
 
+  rows.push(["Relevé", "Aire incluse", "", totalIncludedArea(releve.floors).toLocaleString("fr-CA") + " pi²"]);
+
   const floorLabel = (floorId: string) =>
-    releve.floors.find((f) => f.id === floorId)?.label ?? floorId;
+    releve.floors.find((f) => f.id === floorId)?.label || "Étage non attribué";
 
   for (const section of MODULES) {
+    if (section.optIn) {
+      const { fieldId, question } = section.optIn;
+      if (releve.values[fieldId]) rows.push([section.title, question, "", String(releve.values[fieldId])]);
+    }
     for (const field of section.fields ?? []) {
       flattenFieldValue(field, releve.values[field.id], rows, section.title);
       const autre = releve.values[`${field.id}__autre`];
@@ -129,9 +169,9 @@ export function toCSV(releve: ReleveData): string {
       f.label,
       "",
       [
-        f.area !== undefined && `aire: ${f.area}`,
-        f.perimeter !== undefined && `périmètre: ${f.perimeter}`,
-        f.height !== undefined && `hauteur: ${f.height}`,
+        f.area !== undefined && `aire: ${f.area} pi²`,
+        f.perimeter !== undefined && `périmètre: ${f.perimeter} pi`,
+        f.height !== undefined && `hauteur: ${f.height} pi`,
         f.included ? "incluse dans l'aire totale" : "exclue de l'aire totale",
       ]
         .filter(Boolean)
@@ -139,9 +179,9 @@ export function toCSV(releve: ReleveData): string {
     ]);
   }
 
-  for (const room of releve.rooms) {
+  for (const [index, room] of releve.rooms.entries()) {
     const schema = getRoomSchema(room.type);
-    const base = `Pièce — ${room.label || schema?.label || room.type}`;
+    const base = `Pièce ${index + 1} — ${room.label || schema?.label || room.type}`;
     rows.push([
       base,
       "Général",
@@ -149,9 +189,9 @@ export function toCSV(releve: ReleveData): string {
       [
         schema?.label && `type: ${schema.label}`,
         room.floorId && `étage: ${floorLabel(room.floorId)}`,
-        room.width !== undefined && `largeur: ${room.width}`,
-        room.depth !== undefined && `profondeur: ${room.depth}`,
-        room.area !== undefined && `aire: ${room.area}`,
+        room.width !== undefined && `largeur: ${room.width} pi`,
+        room.depth !== undefined && `profondeur: ${room.depth} pi`,
+        room.area !== undefined && `aire: ${room.area} pi²`,
       ]
         .filter(Boolean)
         .join(", "),
@@ -160,9 +200,10 @@ export function toCSV(releve: ReleveData): string {
     if (room.wallFinishes.length) rows.push([base, "Revêtement murs", "", room.wallFinishes.join("; ")]);
     if (room.ceilingFinishes.length) rows.push([base, "Revêtement plafond", "", room.ceilingFinishes.join("; ")]);
     if (room.notes) rows.push([base, "Notes", "", room.notes]);
+    const specific = visibleValues(schema?.fields ?? [], room.specific as Record<string, FieldValue>);
     for (const field of schema?.fields ?? []) {
-      flattenFieldValue(field, room.specific[field.id], rows, base);
-      const autre = room.specific[`${field.id}__autre`];
+      flattenFieldValue(field, specific[field.id], rows, base);
+      const autre = specific[`${field.id}__autre`];
       if (autre) rows.push([base, `${field.label} — autre`, "", String(autre)]);
     }
   }
@@ -176,11 +217,16 @@ export function toCSV(releve: ReleveData): string {
     ]);
   }
 
+  return rows;
+}
+
+export function toCSV(releve: ReleveData): string {
+  const rows = reportRows(reportData(releve));
   const header = "Section,Champ,Sous-élément,Valeur";
   return [header, ...rows.map((r) => r.map(csvEscape).join(","))].join("\n");
 }
 
 export function exportCSV(releve: ReleveData) {
   // BOM pour qu'Excel reconnaisse l'UTF-8 (accents français)
-  download(`releve_${safeName(releve)}.csv`, "\uFEFF" + toCSV(releve), "text/csv;charset=utf-8");
+  download(`releve_${safeName(releve)}.csv`, new Blob(["\uFEFF", toCSV(releve)], { type: "text/csv;charset=utf-8" }));
 }

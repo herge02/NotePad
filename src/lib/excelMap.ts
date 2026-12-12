@@ -5,11 +5,13 @@
 // ce qui n'a pas de place dans le formulaire papier va dans la zone Notes.
 
 import { getRoomSchema } from "./formSchema";
+import { totalIncludedArea } from "./fieldLogic";
 import type { DimsItem, FieldValue, MeasureValue, QuantityItem, ReleveData } from "./types";
 
 export interface CellWrite {
   ref: string;
   value: string | number;
+  formula?: string;
 }
 
 const X = "X";
@@ -450,7 +452,9 @@ export function buildCellWrites(r: ReleveData): CellWrite[] {
   // ── En-tête / identification ────────────────────────────────────────────
   put("C3", h.text("no_dossier"));
   put("C6", h.text("personnes_rencontrees"));
-  put("C9", h.text("inspecte_par"));
+  // Le modèle contient déjà un nom. Même un dossier partiel doit l'effacer.
+  writes.push({ ref: "C9", value: h.text("inspecte_par") });
+  if (h.text("adresse")) notes.push(h.text("adresse"));
   put("K9", h.text("date_releve"));
   for (const [opt, row] of Object.entries(SECTEUR_ROWS)) {
     check(`A${row}`, h.radio("secteur", opt));
@@ -542,18 +546,32 @@ export function buildCellWrites(r: ReleveData): CellWrite[] {
     Mezzanine: [93],
   };
   const etagePool = pools["Étage"];
+  const included: string[] = [];
+  let overflowArea = 0;
   for (const floor of r.floors) {
     const pool = pools[floor.type] ?? etagePool;
     const row = pool.shift() ?? etagePool.shift();
     if (row === undefined) {
       notes.push(`Étage non transcrit (tableau plein) : ${floor.label}`);
+      if (floor.included) overflowArea += floor.area ?? 0;
       continue;
     }
+    if (floor.included) included.push(`C${row}`);
     if (floor.label && floor.label !== floor.type) put(`A${row}`, floor.label);
     put(`C${row}`, floor.area);
     put(`E${row}`, floor.perimeter);
     put(`G${row}`, floor.height);
     if (!floor.included) notes.push(`Étage exclu de l'aire totale : ${floor.label}`);
+  }
+  // Le modèle additionne systématiquement les lignes 77 à 92 et ignore
+  // la mezzanine. Seules les aires cochées doivent entrer dans le total.
+  if (r.floors.length) {
+    if (overflowArea) included.push(String(overflowArea));
+    writes.push({
+      ref: "C94",
+      formula: `SUM(${included.join(",") || "0"})`,
+      value: totalIncludedArea(r.floors),
+    });
   }
 
   // ── Fondations ────────────────────────────────────────────────────────────
@@ -683,13 +701,13 @@ export function buildCellWrites(r: ReleveData): CellWrite[] {
     }
   }
 
-  // revêtement de toiture (X devant le libellé)
+  // I est fusionnée avec H (pourcentage des murs). Marquer le libellé
+  // en J sans inventer de proportion dans les colonnes M et O.
   for (const [opt, row] of Object.entries(REVETEMENT_TOITURE_ROWS)) {
-    check(`I${row}`, h.inGroup("revetement_toiture", opt));
+    if (h.inGroup("revetement_toiture", opt)) put(`J${row}`, `X  ${opt}`);
   }
   if (h.inGroup("revetement_toiture", "Autre")) {
-    check("I177", true);
-    put("J177", h.autre("revetement_toiture") || "Autre");
+    put("J177", `X  ${h.autre("revetement_toiture") || "Autre"}`);
   }
 
   // ── Ouvertures ────────────────────────────────────────────────────────────
@@ -889,7 +907,7 @@ export function buildCellWrites(r: ReleveData): CellWrite[] {
     if (h.radio("piscine_parois_horsterre", "Autre")) notes.push(`Parois piscine : ${h.autre("piscine_parois_horsterre")}`);
     const forme = h.text("piscine_forme") === "Autre" ? h.autre("piscine_forme") : h.text("piscine_forme");
     put("J455", forme);
-    put("Q453", h.num("piscine_quantite"));
+    put("O453", h.num("piscine_quantite"));
     check("O454", h.v["piscine_eclairage"] === true);
     check("O457", h.v["piscine_glissoire"] === true);
     const CHAUFF_PISCINE: Record<string, string> = {
@@ -944,20 +962,15 @@ export function buildCellWrites(r: ReleveData): CellWrite[] {
     notes.push(
       `Relevé par pièce (${r.rooms.length}) : ${[...parType.entries()]
         .map(([t, n]) => `${t} × ${n}`)
-        .join(", ")} — détail dans l'export JSON/CSV`
+        .join(", ")} — voir l'onglet Détail du relevé`
     );
   }
 
   // ── Zone Notes (2 lignes fusionnées A416 / A417) ──────────────────────────
   if (notes.length > 0) {
     const all = notes.join("  |  ");
-    const cut = all.length > 220 ? all.lastIndexOf("|", 220) : -1;
-    if (cut > 0) {
-      put("A416", all.slice(0, cut).trim());
-      put("A417", all.slice(cut + 1).trim());
-    } else {
-      put("A416", all);
-    }
+    put("A416", all.length > 120 ? all.slice(0, 115) + "…" : all);
+    if (all.length > 120) put("A417", "Suite et détails dans l’onglet Détail du relevé.");
   }
 
   return writes;
